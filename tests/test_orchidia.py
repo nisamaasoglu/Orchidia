@@ -124,3 +124,45 @@ def test_analyze_rejects_missing_image():
 
     r = app.test_client().post("/analyze", data={}, content_type="multipart/form-data")
     assert r.status_code == 400
+
+
+# --- Web app ---------------------------------------------------------------
+
+import random
+
+import app as web
+
+
+def test_simulated_sensors_stay_physical():
+    rng = random.Random(7)
+    ideal = {"temp_c": (18, 27), "humidity_pct": (85, 95), "light_lux": (0, 3000)}
+    for _ in range(500):
+        s = web.simulate_sensors(ideal, rng)
+        assert 0 <= s["humidity_pct"] <= 100
+        assert s["light_lux"] >= 0
+        assert 12 <= s["temp_c"] <= 33
+
+
+def test_simulated_sensors_cover_both_sides_of_the_range():
+    rng = random.Random(1)
+    ideal = {"temp_c": (20, 24), "humidity_pct": (50, 60), "light_lux": (10000, 20000)}
+    temps = [web.simulate_sensors(ideal, rng)["temp_c"] for _ in range(500)]
+    assert min(temps) < 20 and max(temps) > 24
+
+
+def test_analyze_rejects_missing_and_corrupt_images():
+    client = web.app.test_client()
+    assert client.post("/analyze").status_code == 400
+    bad = {"image": (io.BytesIO(b"\x89PNG\r\n\x1a\nnot really a png"), "x.png")}
+    assert client.post("/analyze", data=bad, content_type="multipart/form-data").status_code == 400
+
+
+def test_analyze_returns_care_report():
+    buf = io.BytesIO()
+    _sample_image().save(buf, format="PNG")
+    buf.seek(0)
+    resp = web.app.test_client().post("/analyze", data={"image": (buf, "o.png")}, content_type="multipart/form-data")
+    assert resp.status_code == 200
+    body = resp.get_json()
+    assert {"prediction", "sensors", "care"} <= body.keys()
+    assert body["care"]["status"] in {"healthy", "attention", "critical"}
